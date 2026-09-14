@@ -54,9 +54,9 @@ TEXT_COLOR = (255, 255, 255)
 
 FONT_BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
-GEMINI_MODEL = "gemini-2.0-flash"
+GEMINI_MODEL = "gemini-3.6-flash"
 GEMINI_API_URL = (
-    f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    f"https://tiny-art-7838.highlevelcontentcreation.workers.dev/v1beta/models/{GEMINI_MODEL}:generateContent"
 )
 
 POLLINATIONS_URL = "https://image.pollinations.ai/prompt/{prompt}"
