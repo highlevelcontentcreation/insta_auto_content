@@ -54,7 +54,7 @@ TEXT_COLOR = (255, 255, 255)
 
 FONT_BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
-POLLINATIONS_TEXT_URL = "https://text.pollinations.ai/openai"
+POLLINATIONS_TEXT_URL = "https://text.pollinations.ai"
 POLLINATIONS_IMAGE_URL = "https://image.pollinations.ai/prompt/{prompt}"
 
 MAX_POSTED_TOPICS_IN_PROMPT = 60  # so viele zuletzt genutzte Themen werden Gemini als Kontext mitgegeben
@@ -114,33 +114,31 @@ Kurallar:
 
 
 def call_pollinations_text(prompt: str, max_retries: int = 4) -> dict:
-    payload = {
-        "model": "openai",
-        "messages": [{"role": "user", "content": prompt}],
-        "response_format": {"type": "json_object"},
-        "temperature": 1.1,
-    }
+    encoded_prompt = urllib.parse.quote(prompt)
+    url = f"{POLLINATIONS_TEXT_URL}/{encoded_prompt}"
 
     last_error = None
     for attempt in range(1, max_retries + 1):
         try:
-            response = requests.post(POLLINATIONS_TEXT_URL, json=payload, timeout=60)
+            params = {
+                "model": "openai",
+                "json": "true",
+                "seed": random.randint(1, 1_000_000),  # verhindert gecachte, identische Antworten
+            }
+            response = requests.get(url, params=params, timeout=60)
             if not response.ok:
                 print(f"FEHLERDETAILS von Pollinations Text (Versuch {attempt}): {response.text}")
             response.raise_for_status()
 
-            data = response.json()
-            raw_text = data["choices"][0]["message"]["content"]
+            raw_text = response.text.strip()
+            if raw_text.startswith("```"):
+                raw_text = raw_text.strip("`")
+                raw_text = raw_text.split("\n", 1)[1] if "\n" in raw_text else raw_text
+                raw_text = raw_text.rsplit("```", 1)[0]
 
-            cleaned = raw_text.strip()
-            if cleaned.startswith("```"):
-                cleaned = cleaned.strip("`")
-                cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned
-                cleaned = cleaned.rsplit("```", 1)[0]
+            return json.loads(raw_text)
 
-            return json.loads(cleaned)
-
-        except (requests.exceptions.RequestException, KeyError, json.JSONDecodeError, IndexError) as e:
+        except (requests.exceptions.RequestException, json.JSONDecodeError) as e:
             last_error = e
             print(f"WARNUNG: Pollinations-Text-Aufruf fehlgeschlagen (Versuch {attempt}/{max_retries}): {e}")
             if attempt < max_retries:
