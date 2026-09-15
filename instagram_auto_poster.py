@@ -23,7 +23,7 @@ Ablauf:
 Benötigte Umgebungsvariablen (siehe SETUP.md):
 - IG_USER_ID       -> Instagram Business Account ID
 - IG_ACCESS_TOKEN  -> Langlebiges Meta/Instagram Access Token
-- GEMINI_API_KEY   -> Kostenloser Google AI Studio API-Key
+- (keine KI-API-Keys nötig - Pollinations.ai ist komplett kostenlos ohne Anmeldung)
 - GITHUB_REPOSITORY_RAW_BASE -> z.B. https://raw.githubusercontent.com/<user>/<repo>/main
 """
 
@@ -54,12 +54,8 @@ TEXT_COLOR = (255, 255, 255)
 
 FONT_BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
-GEMINI_MODEL = "gemini-3.6-flash"
-GEMINI_API_URL = (
-    f"https://tiny-art-7838.highlevelcontentcreation.workers.dev/v1beta/models/{GEMINI_MODEL}:generateContent"
-)
-
-POLLINATIONS_URL = "https://image.pollinations.ai/prompt/{prompt}"
+POLLINATIONS_TEXT_URL = "https://text.pollinations.ai/openai"
+POLLINATIONS_IMAGE_URL = "https://image.pollinations.ai/prompt/{prompt}"
 
 MAX_POSTED_TOPICS_IN_PROMPT = 60  # so viele zuletzt genutzte Themen werden Gemini als Kontext mitgegeben
 
@@ -117,33 +113,24 @@ Kurallar:
 - JSON dışında hiçbir açıklama, markdown veya kod bloğu ekleme"""
 
 
-def call_gemini(prompt: str, max_retries: int = 3) -> dict:
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("Umgebungsvariable GEMINI_API_KEY fehlt.")
-
+def call_pollinations_text(prompt: str, max_retries: int = 4) -> dict:
     payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "response_mime_type": "application/json",
-            "temperature": 1.1,
-        },
+        "model": "openai",
+        "messages": [{"role": "user", "content": prompt}],
+        "response_format": {"type": "json_object"},
+        "temperature": 1.1,
     }
 
     last_error = None
     for attempt in range(1, max_retries + 1):
         try:
-            response = requests.post(
-                f"{GEMINI_API_URL}?key={api_key}",
-                json=payload,
-                timeout=90,
-            )
+            response = requests.post(POLLINATIONS_TEXT_URL, json=payload, timeout=60)
             if not response.ok:
-                print(f"FEHLERDETAILS von Gemini (Versuch {attempt}): {response.text}")
+                print(f"FEHLERDETAILS von Pollinations Text (Versuch {attempt}): {response.text}")
             response.raise_for_status()
 
             data = response.json()
-            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+            raw_text = data["choices"][0]["message"]["content"]
 
             cleaned = raw_text.strip()
             if cleaned.startswith("```"):
@@ -155,20 +142,20 @@ def call_gemini(prompt: str, max_retries: int = 3) -> dict:
 
         except (requests.exceptions.RequestException, KeyError, json.JSONDecodeError, IndexError) as e:
             last_error = e
-            print(f"WARNUNG: Gemini-Aufruf fehlgeschlagen (Versuch {attempt}/{max_retries}): {e}")
+            print(f"WARNUNG: Pollinations-Text-Aufruf fehlgeschlagen (Versuch {attempt}/{max_retries}): {e}")
             if attempt < max_retries:
-                time.sleep(5 * attempt)  # steigende Wartezeit zwischen Versuchen
+                time.sleep(8 * attempt)  # steigende Wartezeit zwischen Versuchen (kein SLA, daher großzügig)
 
-    raise RuntimeError(f"Gemini-API nach {max_retries} Versuchen weiterhin nicht erreichbar: {last_error}")
+    raise RuntimeError(f"Pollinations Text-API nach {max_retries} Versuchen weiterhin nicht erreichbar: {last_error}")
 
 
 def generate_content(posted_topics: list) -> dict:
     prompt = build_gemini_prompt(posted_topics)
-    content = call_gemini(prompt)
+    content = call_pollinations_text(prompt)
 
     required_keys = {"topic", "hook", "caption", "image_prompt"}
     if not required_keys.issubset(content.keys()):
-        raise ValueError(f"Gemini-Antwort unvollständig: {content}")
+        raise ValueError(f"KI-Antwort unvollständig: {content}")
 
     return content
 
@@ -180,7 +167,7 @@ def generate_content(posted_topics: list) -> dict:
 def fetch_pollinations_image(image_prompt: str) -> bytes:
     encoded_prompt = urllib.parse.quote(image_prompt)
     seed = random.randint(1, 1_000_000)
-    url = POLLINATIONS_URL.format(prompt=encoded_prompt)
+    url = POLLINATIONS_IMAGE_URL.format(prompt=encoded_prompt)
     params = {
         "width": IMAGE_SIZE[0],
         "height": IMAGE_SIZE[1],
