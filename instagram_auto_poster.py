@@ -136,11 +136,9 @@ def list_pollinations_text_models() -> list:
 def pick_text_model(available: list):
     # Pollinations may return provider/model identifiers; use only entries
     # explicitly advertised by its live model endpoint.
-    preferred = ["openai-fast", "openai", "mistral", "llama", "gemini", "claude"]
     preferred = ["openai-fast", "mistral", "llama", "gemini", "claude"]
     for wanted in preferred:
         for name in available:
-            if name == wanted:
             if name == wanted or name.split("/")[-1].split(":")[0] == wanted:
                 return name
     return available[0] if available else None
@@ -149,8 +147,6 @@ def pick_text_model(available: list):
 def call_pollinations_text(prompt: str, max_retries: int = 4) -> dict:
     encoded_prompt = urllib.parse.quote(prompt)
     url = f"{POLLINATIONS_TEXT_URL}/{encoded_prompt}"
-
-    model = None  # zuerst ohne Modellangabe: Pollinations nutzt dann sein aktuelles Standardmodell
     last_error = None
     # Try the service default first, then a model advertised by the live API.
     model_candidates = [None]
@@ -160,18 +156,12 @@ def call_pollinations_text(prompt: str, max_retries: int = 4) -> dict:
                 "json": "true",
                 "seed": random.randint(1, 1_000_000),  # verhindert gecachte, identische Antworten
             }
-            if model:
-                params["model"] = model
             if len(model_candidates) > 1:
                 params["model"] = model_candidates[-1]
 
             response = requests.get(url, params=params, timeout=90)
             if not response.ok:
                 print(f"FEHLERDETAILS von Pollinations Text (Versuch {attempt}): {response.text[:500]}")
-                # Ungültiges Modell: aktuelle Modellliste holen und ein gültiges wählen
-                if response.status_code == 400 and "model" in response.text.lower():
-                    model = pick_text_model(list_pollinations_text_models())
-                    print(f"Wechsle auf Modell: {model}")
                 # The default alias can become invalid; fetch current advertised IDs.
                 if response.status_code == 400 and any(term in response.text.lower() for term in ("invalid model", "model or alias", "must be a valid model")):
                     available = list_pollinations_text_models()
