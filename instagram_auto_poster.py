@@ -54,7 +54,7 @@ TEXT_COLOR = (255, 255, 255)
 
 FONT_BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
-POLLINATIONS_TEXT_URL = "https://text.pollinations.ai"
+GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
 POLLINATIONS_IMAGE_URLS = (
     "https://image.pollinations.ai/prompt/{prompt}",
     "https://gen.pollinations.ai/image/{prompt}",
@@ -116,88 +116,34 @@ Kurallar:
 - JSON dışında hiçbir açıklama, markdown veya kod bloğu ekleme"""
 
 
-def list_pollinations_text_models() -> list:
-    """Fragt bei Pollinations ab, welche Text-Modelle aktuell gültig sind."""
+def call_gemini_text(prompt: str) -> dict:
+    """Generate structured post content with Gemini's text API."""
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY fehlt in den GitHub Actions Secrets.")
+
+    response = requests.post(
+        GEMINI_API_URL,
+        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        json={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.9},
+        },
+        timeout=120,
+    )
+    if not response.ok:
+        raise RuntimeError(f"Gemini-Text-API HTTP {response.status_code}: {response.text[:800]}")
+
     try:
-        response = requests.get(f"{POLLINATIONS_TEXT_URL}/models", timeout=20)
-        response.raise_for_status()
-        names = []
-        for entry in response.json():
-            if isinstance(entry, str):
-                names.append(entry)
-            elif isinstance(entry, dict) and entry.get("name"):
-                names.append(entry["name"])
-        return names
-    except Exception as e:
-        print(f"WARNUNG: Modellliste von Pollinations nicht abrufbar: {e}")
-        return []
-
-
-def pick_text_model(available: list):
-    # Pollinations may return provider/model identifiers; use only entries
-    # explicitly advertised by its live model endpoint.
-    preferred = ["openai-fast", "mistral", "llama", "gemini", "claude"]
-    for wanted in preferred:
-        for name in available:
-            if name == wanted or name.split("/")[-1].split(":")[0] == wanted:
-                return name
-    return available[0] if available else None
-
-
-def call_pollinations_text(prompt: str, max_retries: int = 4) -> dict:
-    encoded_prompt = urllib.parse.quote(prompt)
-    url = f"{POLLINATIONS_TEXT_URL}/{encoded_prompt}"
-    last_error = None
-    # Try the service default first, then a model advertised by the live API.
-    model_candidates = [None]
-    for attempt in range(1, max_retries + 1):
-        try:
-            params = {
-                "json": "true",
-                "seed": random.randint(1, 1_000_000),  # verhindert gecachte, identische Antworten
-            }
-            if len(model_candidates) > 1:
-                params["model"] = model_candidates[-1]
-
-            response = requests.get(url, params=params, timeout=90)
-            if not response.ok:
-                print(f"FEHLERDETAILS von Pollinations Text (Versuch {attempt}): {response.text[:500]}")
-                # The default alias can become invalid; fetch current advertised IDs.
-                if response.status_code == 400 and any(term in response.text.lower() for term in ("invalid model", "model or alias", "must be a valid model")):
-                    available = list_pollinations_text_models()
-                    model = pick_text_model(available)
-                    if model and model not in model_candidates:
-                        model_candidates.append(model)
-                        print(f"Pollinations-Standardmodell ungültig; probiere gültiges Listenmodell: {model}")
-                        last_error = requests.exceptions.HTTPError(f"Invalid default model: {response.text[:300]}")
-                        continue
-            response.raise_for_status()
-
-            raw_text = response.text.strip()
-            if raw_text.startswith("```"):
-                raw_text = raw_text.strip("`")
-                raw_text = raw_text.split("\n", 1)[1] if "\n" in raw_text else raw_text
-                raw_text = raw_text.rsplit("```", 1)[0]
-
-            # Falls vor/nach dem JSON noch Text steht: nur den JSON-Teil nehmen
-            start, end = raw_text.find("{"), raw_text.rfind("}")
-            if start != -1 and end != -1:
-                raw_text = raw_text[start:end + 1]
-
-            return json.loads(raw_text)
-
-        except (requests.exceptions.RequestException, json.JSONDecodeError) as e:
-            last_error = e
-            print(f"WARNUNG: Pollinations-Text-Aufruf fehlgeschlagen (Versuch {attempt}/{max_retries}): {str(e)[:300]}")
-            if attempt < max_retries:
-                time.sleep(8 * attempt)  # steigende Wartezeit zwischen Versuchen (kein SLA, daher großzügig)
-
-    raise RuntimeError(f"Pollinations Text-API nach {max_retries} Versuchen weiterhin nicht erreichbar: {str(last_error)[:300]}")
+        raw_text = response.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        return json.loads(raw_text)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as e:
+        raise ValueError(f"Gemini lieferte keine gültige JSON-Antwort: {response.text[:500]}") from e
 
 
 def generate_content(posted_topics: list) -> dict:
     prompt = build_gemini_prompt(posted_topics)
-    content = call_pollinations_text(prompt)
+    content = call_gemini_text(prompt)
 
     required_keys = {"topic", "hook", "caption", "image_prompt"}
     if not required_keys.issubset(content.keys()):
