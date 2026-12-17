@@ -55,7 +55,10 @@ TEXT_COLOR = (255, 255, 255)
 FONT_BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 POLLINATIONS_TEXT_URL = "https://text.pollinations.ai"
-POLLINATIONS_IMAGE_URL = "https://image.pollinations.ai/prompt/{prompt}"
+POLLINATIONS_IMAGE_URLS = (
+    "https://image.pollinations.ai/prompt/{prompt}",
+    "https://gen.pollinations.ai/image/{prompt}",
+)
 
 MAX_POSTED_TOPICS_IN_PROMPT = 60  # so viele zuletzt genutzte Themen werden Gemini als Kontext mitgegeben
 
@@ -202,39 +205,40 @@ def generate_content(posted_topics: list) -> dict:
 
 def fetch_pollinations_image(image_prompt: str, max_retries: int = 4) -> bytes:
     encoded_prompt = urllib.parse.quote(image_prompt)
-    url = POLLINATIONS_IMAGE_URL.format(prompt=encoded_prompt)
-
-    model = "flux"  # bei "Invalid model" wird beim nächsten Versuch ohne Modellangabe angefragt
     last_error = None
-    for attempt in range(1, max_retries + 1):
-        try:
-            params = {
-                "width": IMAGE_SIZE[0],
-                "height": IMAGE_SIZE[1],
-                "seed": random.randint(1, 1_000_000),
-                "nologo": "true",
-            }
-            if model:
-                params["model"] = model
+    models = ["flux", "turbo", None]
+    for endpoint in POLLINATIONS_IMAGE_URLS:
+        url = endpoint.format(prompt=encoded_prompt)
+        for model in models:
+            for attempt in range(1, max_retries + 1):
+                try:
+                    params = {
+                        "width": IMAGE_SIZE[0],
+                        "height": IMAGE_SIZE[1],
+                        "seed": random.randint(1, 1_000_000),
+                        "nologo": "true",
+                    }
+                    if model:
+                        params["model"] = model
+                    response = requests.get(url, params=params, timeout=180)
+                    if not response.ok:
+                        print(f"Pollinations HTTP {response.status_code} ({endpoint}, Modell {model or 'Standard'}): {response.text[:300]}")
+                    response.raise_for_status()
+                    content_type = response.headers.get("content-type", "").lower()
+                    if not content_type.startswith("image/"):
+                        raise ValueError(f"Antwort ist kein Bild (Content-Type: {content_type or 'unbekannt'}): {response.text[:200]}")
+                    # Pillow dekodiert später; hier schon leere/HTML-Antworten ausschließen.
+                    if len(response.content) < 10_000:
+                        raise ValueError(f"Bildantwort unerwartet klein: {len(response.content)} Bytes")
+                    print(f"Pollinations-Bild erhalten via {endpoint}, Modell {model or 'Standard'} ({len(response.content)} Bytes)")
+                    return response.content
+                except (requests.exceptions.RequestException, ValueError) as e:
+                    last_error = e
+                    print(f"WARNUNG: Bildversuch {attempt}/{max_retries} fehlgeschlagen: {str(e)[:250]}")
+                    if attempt < max_retries:
+                        time.sleep(min(15 * attempt, 45))
 
-            response = requests.get(url, params=params, timeout=120)
-            if not response.ok:
-                print(f"FEHLERDETAILS von Pollinations Bild (Versuch {attempt}): {response.text[:500]}")
-                if response.status_code == 400:
-                    model = None
-            response.raise_for_status()
-
-            if not response.headers.get("content-type", "").startswith("image"):
-                raise ValueError(f"Antwort ist kein Bild: {response.text[:200]}")
-            return response.content
-
-        except (requests.exceptions.RequestException, ValueError) as e:
-            last_error = e
-            print(f"WARNUNG: Bild-Abruf fehlgeschlagen (Versuch {attempt}/{max_retries}): {str(e)[:300]}")
-            if attempt < max_retries:
-                time.sleep(15 * attempt)  # Pollinations erlaubt anonym nur ca. 1 Anfrage pro 15 Sekunden
-
-    raise RuntimeError(f"Pollinations Bild-API nach {max_retries} Versuchen weiterhin nicht erreichbar: {str(last_error)[:300]}")
+    raise RuntimeError(f"Pollinations Bild-APIs nach Fallbacks weiterhin nicht erreichbar: {str(last_error)[:300]}")
 
 
 # ---------------------------------------------------------------------------
