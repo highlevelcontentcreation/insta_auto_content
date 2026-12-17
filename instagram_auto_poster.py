@@ -113,21 +113,54 @@ Kurallar:
 - JSON dışında hiçbir açıklama, markdown veya kod bloğu ekleme"""
 
 
+def list_pollinations_text_models() -> list:
+    """Fragt bei Pollinations ab, welche Text-Modelle aktuell gültig sind."""
+    try:
+        response = requests.get(f"{POLLINATIONS_TEXT_URL}/models", timeout=20)
+        response.raise_for_status()
+        names = []
+        for entry in response.json():
+            if isinstance(entry, str):
+                names.append(entry)
+            elif isinstance(entry, dict) and entry.get("name"):
+                names.append(entry["name"])
+        return names
+    except Exception as e:
+        print(f"WARNUNG: Modellliste von Pollinations nicht abrufbar: {e}")
+        return []
+
+
+def pick_text_model(available: list):
+    preferred = ["openai-fast", "openai", "mistral", "llama", "gemini", "claude"]
+    for wanted in preferred:
+        for name in available:
+            if name == wanted:
+                return name
+    return available[0] if available else None
+
+
 def call_pollinations_text(prompt: str, max_retries: int = 4) -> dict:
     encoded_prompt = urllib.parse.quote(prompt)
     url = f"{POLLINATIONS_TEXT_URL}/{encoded_prompt}"
 
+    model = None  # zuerst ohne Modellangabe: Pollinations nutzt dann sein aktuelles Standardmodell
     last_error = None
     for attempt in range(1, max_retries + 1):
         try:
             params = {
-                "model": "openai",
                 "json": "true",
                 "seed": random.randint(1, 1_000_000),  # verhindert gecachte, identische Antworten
             }
-            response = requests.get(url, params=params, timeout=60)
+            if model:
+                params["model"] = model
+
+            response = requests.get(url, params=params, timeout=90)
             if not response.ok:
-                print(f"FEHLERDETAILS von Pollinations Text (Versuch {attempt}): {response.text}")
+                print(f"FEHLERDETAILS von Pollinations Text (Versuch {attempt}): {response.text[:500]}")
+                # Ungültiges Modell: aktuelle Modellliste holen und ein gültiges wählen
+                if response.status_code == 400 and "model" in response.text.lower():
+                    model = pick_text_model(list_pollinations_text_models())
+                    print(f"Wechsle auf Modell: {model}")
             response.raise_for_status()
 
             raw_text = response.text.strip()
@@ -136,15 +169,20 @@ def call_pollinations_text(prompt: str, max_retries: int = 4) -> dict:
                 raw_text = raw_text.split("\n", 1)[1] if "\n" in raw_text else raw_text
                 raw_text = raw_text.rsplit("```", 1)[0]
 
+            # Falls vor/nach dem JSON noch Text steht: nur den JSON-Teil nehmen
+            start, end = raw_text.find("{"), raw_text.rfind("}")
+            if start != -1 and end != -1:
+                raw_text = raw_text[start:end + 1]
+
             return json.loads(raw_text)
 
         except (requests.exceptions.RequestException, json.JSONDecodeError) as e:
             last_error = e
-            print(f"WARNUNG: Pollinations-Text-Aufruf fehlgeschlagen (Versuch {attempt}/{max_retries}): {e}")
+            print(f"WARNUNG: Pollinations-Text-Aufruf fehlgeschlagen (Versuch {attempt}/{max_retries}): {str(e)[:300]}")
             if attempt < max_retries:
                 time.sleep(8 * attempt)  # steigende Wartezeit zwischen Versuchen (kein SLA, daher großzügig)
 
-    raise RuntimeError(f"Pollinations Text-API nach {max_retries} Versuchen weiterhin nicht erreichbar: {last_error}")
+    raise RuntimeError(f"Pollinations Text-API nach {max_retries} Versuchen weiterhin nicht erreichbar: {str(last_error)[:300]}")
 
 
 def generate_content(posted_topics: list) -> dict:
@@ -162,20 +200,41 @@ def generate_content(posted_topics: list) -> dict:
 # Schritt 3: Bild via Pollinations.ai erzeugen
 # ---------------------------------------------------------------------------
 
-def fetch_pollinations_image(image_prompt: str) -> bytes:
+def fetch_pollinations_image(image_prompt: str, max_retries: int = 4) -> bytes:
     encoded_prompt = urllib.parse.quote(image_prompt)
-    seed = random.randint(1, 1_000_000)
     url = POLLINATIONS_IMAGE_URL.format(prompt=encoded_prompt)
-    params = {
-        "width": IMAGE_SIZE[0],
-        "height": IMAGE_SIZE[1],
-        "model": "flux",
-        "seed": seed,
-        "nologo": "true",
-    }
-    response = requests.get(url, params=params, timeout=90)
-    response.raise_for_status()
-    return response.content
+
+    model = "flux"  # bei "Invalid model" wird beim nächsten Versuch ohne Modellangabe angefragt
+    last_error = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            params = {
+                "width": IMAGE_SIZE[0],
+                "height": IMAGE_SIZE[1],
+                "seed": random.randint(1, 1_000_000),
+                "nologo": "true",
+            }
+            if model:
+                params["model"] = model
+
+            response = requests.get(url, params=params, timeout=120)
+            if not response.ok:
+                print(f"FEHLERDETAILS von Pollinations Bild (Versuch {attempt}): {response.text[:500]}")
+                if response.status_code == 400:
+                    model = None
+            response.raise_for_status()
+
+            if not response.headers.get("content-type", "").startswith("image"):
+                raise ValueError(f"Antwort ist kein Bild: {response.text[:200]}")
+            return response.content
+
+        except (requests.exceptions.RequestException, ValueError) as e:
+            last_error = e
+            print(f"WARNUNG: Bild-Abruf fehlgeschlagen (Versuch {attempt}/{max_retries}): {str(e)[:300]}")
+            if attempt < max_retries:
+                time.sleep(15 * attempt)  # Pollinations erlaubt anonym nur ca. 1 Anfrage pro 15 Sekunden
+
+    raise RuntimeError(f"Pollinations Bild-API nach {max_retries} Versuchen weiterhin nicht erreichbar: {str(last_error)[:300]}")
 
 
 # ---------------------------------------------------------------------------
